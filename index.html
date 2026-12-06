@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TRPG コンバット ターンカウントダウン</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  @keyframes blink-red {
+    0%,100%{background-color:#ef4444;box-shadow:0 0 0 0 rgba(239,68,68,0.4)}
+    50%{background-color:#dc2626;box-shadow:0 0 0 12px rgba(239,68,68,0)}
+  }
+  .blink-warn { animation: blink-red 0.6s ease infinite; }
+
+  @keyframes glow-active {
+    0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,0.5)}
+    50%{box-shadow:0 0 0 8px rgba(99,102,241,0)}
+  }
+  .active-char { animation: glow-active 1.5s ease infinite; border-color:#6366f1 !important; }
+
+  .char-row { transition: all 0.3s ease; }
+  .char-row:hover { transform: translateX(2px); }
+
+  svg .progress-track { stroke: #e5e7eb; }
+  svg .progress-fill { transition: stroke-dashoffset 1s linear; }
+</style>
+</head>
+<body class="bg-gray-900 min-h-screen text-white">
+
+<div class="max-w-2xl mx-auto p-4">
+  <!-- Header -->
+  <div class="text-center mb-6">
+    <h1 class="text-3xl font-bold text-indigo-300 mb-1">⚔️ TRPG コンバット</h1>
+    <p class="text-sm text-gray-400">ターンタイマー ＆ イニシアチブ管理</p>
+  </div>
+
+  <!-- Timer Circle + Round -->
+  <div class="bg-gray-800 rounded-2xl p-6 mb-4 flex items-center justify-center gap-8">
+    <!-- SVG Circle Timer -->
+    <div class="relative">
+      <svg width="140" height="140" viewBox="0 0 140 140">
+        <circle class="progress-track" cx="70" cy="70" r="60" fill="none" stroke-width="10"/>
+        <circle id="timerArc" class="progress-fill" cx="70" cy="70" r="60" fill="none"
+          stroke="#6366f1" stroke-width="10"
+          stroke-dasharray="377" stroke-dashoffset="0"
+          stroke-linecap="round"
+          transform="rotate(-90 70 70)"/>
+      </svg>
+      <div class="absolute inset-0 flex flex-col items-center justify-center">
+        <span id="timerNum" class="text-4xl font-bold text-white">60</span>
+        <span class="text-xs text-gray-400">秒</span>
+      </div>
+    </div>
+
+    <!-- Round + Current -->
+    <div class="flex-1">
+      <div class="mb-4">
+        <div class="text-xs text-gray-400 uppercase tracking-wide">ラウンド</div>
+        <div id="roundNum" class="text-5xl font-bold text-yellow-400">1</div>
+      </div>
+      <div>
+        <div class="text-xs text-gray-400 uppercase tracking-wide">現在のターン</div>
+        <div id="currentCharName" class="text-xl font-bold text-indigo-300">-</div>
+        <div id="currentCharIni" class="text-sm text-gray-400">イニシアチブ: -</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls -->
+  <div class="flex gap-2 mb-4">
+    <button id="startStopBtn" onclick="toggleTimer()"
+      class="flex-1 bg-indigo-600 hover:bg-indigo-700 py-3 rounded-xl font-bold transition">
+      ▶ スタート
+    </button>
+    <button onclick="nextTurn()"
+      class="flex-1 bg-purple-600 hover:bg-purple-700 py-3 rounded-xl font-bold transition">
+      次のターン ▷
+    </button>
+    <button onclick="resetCombat()"
+      class="bg-gray-600 hover:bg-gray-700 px-4 py-3 rounded-xl font-bold transition">
+      🔄
+    </button>
+  </div>
+
+  <!-- Add Character -->
+  <div class="bg-gray-800 rounded-2xl p-4 mb-4">
+    <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wide mb-3">キャラクター追加</h2>
+    <div class="flex gap-2">
+      <div class="flex-1">
+        <label for="charName" class="sr-only">名前</label>
+        <input id="charName" type="text" placeholder="名前"
+          class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+      </div>
+      <div class="w-24">
+        <label for="charIni" class="sr-only">イニシアチブ</label>
+        <input id="charIni" type="number" placeholder="Init" min="1" max="30" value="10"
+          class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+      </div>
+      <button onclick="addCharacter()"
+        class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded-lg font-bold text-sm transition">
+        追加
+      </button>
+    </div>
+  </div>
+
+  <!-- Character List -->
+  <div class="bg-gray-800 rounded-2xl p-4">
+    <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wide mb-3">イニシアチブ順</h2>
+    <div id="charList" class="space-y-2">
+      <p class="text-sm text-gray-500 italic text-center py-4">キャラクターを追加してください</p>
+    </div>
+  </div>
+</div>
+
+<script>
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+const CIRCUMFERENCE = 2 * Math.PI * 60; // ≈ 377
+
+let state = {
+  characters: [],
+  currentIndex: 0,
+  round: 1,
+  timeLeft: 60,
+  timerRunning: false,
+  interval: null,
+};
+
+function loadFromStorage() {
+  const saved = localStorage.getItem('trpg_chars');
+  if (saved) {
+    try { state.characters = JSON.parse(saved); } catch(e) {}
+  }
+  renderAll();
+}
+
+function saveToStorage() {
+  localStorage.setItem('trpg_chars', JSON.stringify(state.characters));
+}
+
+function addCharacter() {
+  const name = document.getElementById('charName').value.trim();
+  const ini = parseInt(document.getElementById('charIni').value) || 10;
+  if (!name) {
+    document.getElementById('charName').focus();
+    return;
+  }
+  state.characters.push({ name, ini, id: Date.now() });
+  state.characters.sort((a, b) => b.ini - a.ini);
+  document.getElementById('charName').value = '';
+  document.getElementById('charIni').value = '10';
+  saveToStorage();
+  renderAll();
+}
+
+function removeCharacter(id) {
+  state.characters = state.characters.filter(c => c.id !== id);
+  if (state.currentIndex >= state.characters.length && state.characters.length > 0) {
+    state.currentIndex = 0;
+  }
+  saveToStorage();
+  renderAll();
+}
+
+function renderAll() {
+  renderCharList();
+  renderCurrentTurn();
+}
+
+function renderCharList() {
+  const container = document.getElementById('charList');
+  if (state.characters.length === 0) {
+    container.innerHTML = '<p class="text-sm text-gray-500 italic text-center py-4">キャラクターを追加してください</p>';
+    return;
+  }
+  container.innerHTML = state.characters.map((c, i) => {
+    const isActive = i === state.currentIndex;
+    const activeClass = isActive ? 'active-char bg-indigo-900 border-indigo-500' : 'bg-gray-700 border-gray-600';
+    return `<div class="char-row flex items-center gap-3 p-3 rounded-xl border-2 ${activeClass}">
+      <div class="w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm
+        ${isActive ? 'bg-indigo-500 text-white' : 'bg-gray-600 text-gray-300'}">
+        ${i + 1}
+      </div>
+      <div class="flex-1">
+        <div class="font-bold ${isActive ? 'text-white' : 'text-gray-200'}">${escapeHtml(c.name)}</div>
+        <div class="text-xs text-gray-400">イニシアチブ: ${escapeHtml(String(c.ini))}</div>
+      </div>
+      ${isActive ? '<span class="text-xs bg-indigo-500 text-white px-2 py-1 rounded-full font-bold">アクティブ</span>' : ''}
+      <button onclick="removeCharacter(${c.id})"
+        class="text-gray-500 hover:text-red-400 transition text-lg" aria-label="削除">✕</button>
+    </div>`;
+  }).join('');
+}
+
+function renderCurrentTurn() {
+  const char = state.characters[state.currentIndex];
+  document.getElementById('currentCharName').textContent = char ? char.name : '-';
+  document.getElementById('currentCharIni').textContent = char ? 'イニシアチブ: ' + char.ini : 'イニシアチブ: -';
+  document.getElementById('roundNum').textContent = state.round;
+}
+
+function toggleTimer() {
+  if (state.characters.length === 0) return;
+  if (state.timerRunning) {
+    pauseTimer();
+  } else {
+    startTimer();
+  }
+}
+
+function startTimer() {
+  state.timerRunning = true;
+  document.getElementById('startStopBtn').textContent = '⏸ 一時停止';
+  document.getElementById('startStopBtn').className = 'flex-1 bg-yellow-600 hover:bg-yellow-700 py-3 rounded-xl font-bold transition';
+  state.interval = setInterval(tickTimer, 1000);
+}
+
+function pauseTimer() {
+  state.timerRunning = false;
+  clearInterval(state.interval);
+  document.getElementById('startStopBtn').textContent = '▶ スタート';
+  document.getElementById('startStopBtn').className = 'flex-1 bg-indigo-600 hover:bg-indigo-700 py-3 rounded-xl font-bold transition';
+}
+
+function tickTimer() {
+  state.timeLeft--;
+  updateTimerDisplay();
+  if (state.timeLeft <= 0) {
+    // Auto advance
+    nextTurn();
+  }
+}
+
+function updateTimerDisplay() {
+  const el = document.getElementById('timerNum');
+  const arc = document.getElementById('timerArc');
+  const frac = state.timeLeft / 60;
+  const offset = CIRCUMFERENCE * (1 - frac);
+
+  el.textContent = state.timeLeft;
+  arc.setAttribute('stroke-dashoffset', offset.toFixed(2));
+
+  if (state.timeLeft <= 10) {
+    arc.setAttribute('stroke', '#ef4444');
+    el.className = 'text-4xl font-bold text-red-400';
+    document.getElementById('timerNum').parentElement.closest('div.relative').querySelector('svg').classList.add('blink-warn');
+    arc.closest('svg').classList.add('blink-warn');
+  } else if (state.timeLeft <= 20) {
+    arc.setAttribute('stroke', '#f59e0b');
+    el.className = 'text-4xl font-bold text-yellow-400';
+    arc.closest('svg').classList.remove('blink-warn');
+  } else {
+    arc.setAttribute('stroke', '#6366f1');
+    el.className = 'text-4xl font-bold text-white';
+    arc.closest('svg').classList.remove('blink-warn');
+  }
+}
+
+function nextTurn() {
+  if (state.characters.length === 0) return;
+  clearInterval(state.interval);
+  state.timerRunning = false;
+
+  state.currentIndex++;
+  if (state.currentIndex >= state.characters.length) {
+    state.currentIndex = 0;
+    state.round++;
+  }
+
+  state.timeLeft = 60;
+  updateTimerDisplay();
+  document.getElementById('startStopBtn').textContent = '▶ スタート';
+  document.getElementById('startStopBtn').className = 'flex-1 bg-indigo-600 hover:bg-indigo-700 py-3 rounded-xl font-bold transition';
+
+  renderAll();
+
+  // Auto-start timer
+  startTimer();
+}
+
+function resetCombat() {
+  clearInterval(state.interval);
+  state.currentIndex = 0;
+  state.round = 1;
+  state.timeLeft = 60;
+  state.timerRunning = false;
+  updateTimerDisplay();
+  document.getElementById('startStopBtn').textContent = '▶ スタート';
+  document.getElementById('startStopBtn').className = 'flex-1 bg-indigo-600 hover:bg-indigo-700 py-3 rounded-xl font-bold transition';
+  renderAll();
+}
+
+// Enter key for character add
+document.getElementById('charName').addEventListener('keydown', e => {
+  if (e.key === 'Enter') addCharacter();
+});
+document.getElementById('charIni').addEventListener('keydown', e => {
+  if (e.key === 'Enter') addCharacter();
+});
+
+// Demo characters
+function addDemo() {
+  if (state.characters.length === 0) {
+    state.characters = [
+      { name: 'パラディン アルド', ini: 18, id: 1 },
+      { name: 'ウィザード ミラ', ini: 15, id: 2 },
+      { name: '盗賊 シャドウ', ini: 12, id: 3 },
+      { name: 'ゴブリン戦士', ini: 8, id: 4 },
+      { name: 'ドラゴン', ini: 20, id: 5 },
+    ];
+    state.characters.sort((a, b) => b.ini - a.ini);
+    saveToStorage();
+    renderAll();
+  }
+}
+
+loadFromStorage();
+if (state.characters.length === 0) addDemo();
+updateTimerDisplay();
+</script>
+</body>
+</html>
